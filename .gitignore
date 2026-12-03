@@ -1,0 +1,6 @@
+/build/
+/.venv/
+/reports/
+*.pcap
+*.pcapng
+*.json.tmp

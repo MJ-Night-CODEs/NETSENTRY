@@ -1,0 +1,9 @@
+{
+  "version": 3,
+  "configurePresets": [
+    { "name": "release", "generator": "Unix Makefiles", "binaryDir": "${sourceDir}/build/release", "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" } },
+    { "name": "debug-sanitize", "generator": "Unix Makefiles", "binaryDir": "${sourceDir}/build/debug-sanitize", "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "NETSENTRY_ENABLE_SANITIZERS": "ON" } }
+  ],
+  "buildPresets": [ { "name": "release", "configurePreset": "release" }, { "name": "debug-sanitize", "configurePreset": "debug-sanitize" } ],
+  "testPresets": [ { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } } ]
+}

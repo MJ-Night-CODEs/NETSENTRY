@@ -1,0 +1,22 @@
+{
+  "max_flows": 100000,
+  "flow_idle_timeout_seconds": 300,
+  "scan_ports": 20,
+  "udp_scan_ports": 30,
+  "horizontal_scan_hosts": 50,
+  "dns_queries_per_window": 200,
+  "nxdomain_per_window": 20,
+  "dns_tunnel_unique_names": 20,
+  "syn_imbalance_threshold": 100,
+  "reset_threshold": 100,
+  "max_tracking_entries": 100000,
+  "min_packet_size": 40,
+  "max_packet_size": 9000,
+  "long_dns_name_bytes": 80,
+  "large_dns_response_bytes": 1232,
+  "dns_tunnel_label_bytes": 24,
+  "window_seconds": 10,
+  "arp_cache_seconds": 300,
+  "suppression_seconds": 60,
+  "disabled_rules": []
+}
