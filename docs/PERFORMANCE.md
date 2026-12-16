@@ -41,3 +41,16 @@ The workload attributes about 132 ms to parsing beyond file reading and about 1,
 ## Limits
 
 Inputs are deterministic synthetic Ethernet/IPv4 captures, not representative production traces. Data has repeated scan-like traffic and 128 sources; results are sensitive to detector work, run-to-run system load and cache state. The benchmark reports process peak RSS but not allocator-level peak memory. Live capture and real-device throughput were not measured. Repeat on representative data and the deployment host before sizing a collector. Raw rows are in `benchmarks/results.csv`.
+
+## GUI session engine
+
+The GUI's `CaptureSession` does more per packet than the CLI pipeline: it stores the bytes, dissects every frame, runs TCP stream analysis, evaluates coloring rules and runs detection, all on the single capture thread. Measured on a 12th Gen Intel Core i5-1235U (12 threads) with a Release build (`-O2`), using a 300,000-packet synthetic PCAPNG from `samples/generate_samples.py --count 300000 --sources 200` (16.2 MB of packet bytes), three runs each:
+
+| Measurement | Result |
+|---|---:|
+| Ingest (read + store + dissect + TCP analysis + coloring + detection) | 1,689–1,740 ms, 172k–178k packets/s |
+| Display filter `tcp.flags.syn == 1 && tcp.flags.ack == 0` over all frames, one thread | 981–1,000 ms |
+| Memory beyond the packet bytes (RSS growth minus captured bytes) | about 600 bytes per packet |
+| GUI end to end: open file, apply filter, render, exit (offscreen) | 3.5 s wall clock, 261 MB peak RSS |
+
+The GUI splits display filtering across all cores, so the single-thread figure is an upper bound per refilter. These packets are tiny SYN-only frames; captures with larger packets use more memory for bytes but similar per-packet overhead. As with the CLI figures, repeat on representative traffic before relying on these numbers.

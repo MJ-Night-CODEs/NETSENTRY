@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NetSentry
+GenericName=Network Traffic Analyzer
+Comment=Capture and analyse network traffic with built-in threat detection
+Exec=netsentry-gui %f
+Icon=network-wired
+Terminal=false
+Categories=Network;Monitor;Security;Qt;
+MimeType=application/vnd.tcpdump.pcap;application/x-pcapng;application/x-pcap;
+Keywords=pcap;wireshark;packet;capture;sniffer;security;

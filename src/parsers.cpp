@@ -20,8 +20,9 @@ bool dns_name(const std::vector<std::uint8_t>& b,std::size_t message_start,std::
     const auto label=b[cursor];
     if((label&0xc0U)==0xc0U){
       if(!range_ok(cursor,2,end)){error="truncated DNS compression pointer";return false;}
-      const std::size_t target=(static_cast<std::size_t>(label&0x3fU)<<8U)|b[cursor+1];
-      if(target<message_start||target>=end||target>=cursor){error="invalid DNS compression pointer target";return false;}
+      // Compression offsets count from the start of the DNS message.
+      const std::size_t target=message_start+((static_cast<std::size_t>(label&0x3fU)<<8U)|b[cursor+1]);
+      if(target>=end||target>=cursor){error="invalid DNS compression pointer target";return false;}
       if(!jumped)consumed=cursor+2;
       if(++jumps>16){error="DNS compression pointer depth exceeded";return false;}
       cursor=target;jumped=true;continue;

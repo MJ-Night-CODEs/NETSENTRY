@@ -5,7 +5,7 @@ This checklist records observable implementation and commands. It does not treat
 ## Step 1 — toolchain and dependencies
 
 - [x] GCC 15.2.0 and CMake 4.5.1 (project `.venv`) verified; no interactive sudo used.
-- [x] `pkg-config --modversion libpcap` unavailable; live capture and BPF are not implemented. Offline readers remain enabled.
+- [x] Originally `pkg-config --modversion libpcap` was unavailable. libpcap 1.10.6 development files are now present, so live capture and BPF filters are built by default (see Step 11).
 - [x] GoogleTest v1.15.2 fetched through CMake FetchContent and built; fallback self-test remains available with `NETSENTRY_FETCH_GTEST=OFF`.
 - [x] Strict CMake Release configure/build and CTest run successfully.
 
@@ -29,7 +29,7 @@ This checklist records observable implementation and commands. It does not treat
 - [x] Flow idle expiry, capacity cap and oldest-last-seen eviction are exercised in the self-test. Alert suppression, emitted/suppressed counters, and findings in JSON are exercised.
 - [x] SIGINT/SIGTERM set a lock-free atomic flag only; main stops input, closes and drains the queue, joins workers, then reports. SIGTERM subprocess verification processed 12,332 of 1M records and exited 0 with valid JSON.
 - [x] Terminal color output is TTY-gated; `--no-color` exists. CLI validates mode conflicts and numeric limits.
-- [ ] Live capture, capture-filter installation, periodic live summary, and `--stats-interval` are absent. `--interface` / `--filter` fail with diagnostics.
+- [~] Live capture, BPF filters and `--stats-interval` are built with libpcap. Verified only as far as an unprivileged run on `lo`: `--interface lo --duration 1` exits 3 with "Attempt to create packet socket failed - CAP_NET_RAW may be required". A successful privileged capture has not been run in this environment. `--filter` with `--file` exits 2.
 - [ ] Some auxiliary detector state is bounded/capped but does not have complete idle-time eviction. Configurable finding severity and a dedicated alert-export format are absent; JSON includes findings and suppression counts.
 
 ## Step 8 — tests and fuzzing
@@ -52,6 +52,23 @@ This checklist records observable implementation and commands. It does not treat
 - [x] `CaptureInput.ReadsClassicPCAPAndPCAPNGAndRejectsTruncatedRecord` constructs valid PCAP and PCAPNG fixtures and rejects a truncated record; it passes in Release, ASan/UBSan and TSan suites.
 - [x] DNS tunneling heuristic has positive and normal-traffic negative tests; label-length and unique-name thresholds are configurable. The five-run benchmark matrix was refreshed after adding this detector.
 
+## Step 11 — desktop GUI and session engine (branch `feature/wireshark-style-gui`)
+
+- [x] Qt 6.10.2 Widgets GUI (`netsentry-gui`) builds with zero warnings under `-Wall -Wextra`; the engine builds with `NETSENTRY_STRICT_WARNINGS=ON`. Without sudo, `scripts/setup_qt_dev.sh` reproduced the Qt development kit from scratch in an empty directory, and a clean configure and build of the GUI against it succeeded.
+- [x] New engine modules: `dissect` (protocol tree, 198 filter fields plus aliases, expert info, checksums with offload detection, JA3/JA3S), `filter` (Wireshark-syntax display filters), `session` (frame store, TCP analysis, coloring, conversations/endpoints/I-O/hierarchy, follow stream, risk scores) and `capture` additions (interface list, BPF validation, PCAP/PCAPNG writers).
+- [x] `ctest --test-dir build/dev`: 32/32 pass (31 GoogleTest cases plus the self-test). New cases cover MD5, dissection of TCP/DNS/TLS/HTTP/ARP, malformed and truncated input, filter syntax/semantics/completion, TCP sequence analysis (relative numbers, RTT, iRTT, window scaling, lost segment, dup ACK numbering, fast/normal retransmission), keep-alive vs duplicate ACK, follow-stream reassembly and gap labelling, conversation direction, threat-to-frame linking and coloring, ARP-spoof risk attribution, UDP service replies vs sweeps, session reports, PCAPNG round trip, BPF validation, and concurrent reads during capture.
+- [x] ThreadSanitizer build: 31/31 GoogleTest cases pass with no reports, including the concurrent reader/writer test. ASan/UBSan build (leak detection disabled as before): 31/31 pass.
+- [x] Sanitized mutation run: dissector, full trees, TCP analysis and follow-stream over 3 × 120,800 truncated/byte-flipped frames from the demo capture (seeds 1–3), plus all frames of the sample PCAP/PCAPNG; no ASan/UBSan findings. This is not coverage-guided fuzzing.
+- [x] Bugs found and fixed in existing code while building the GUI: DNS compression pointers were treated as frame offsets instead of message offsets, so every real DNS response with a compressed name was counted as malformed (demo capture: 14 → 0 malformed); `udp_port_sweep` counted a resolver's replies to ephemeral client ports as a scan. Each fix has a regression test.
+- [x] `python3 samples/generate_demo.py`: 604-packet synthetic office capture. CLI reports 0 malformed and exactly the four planted findings (`tcp_port_sweep`, `arp_ip_mac_change`, `dns_tunnel_heuristic`, `dns_nxdomain_burst`). In the GUI, `tcp.analysis.flags || netsentry.alert` displays exactly the planted events: previous segment not captured, two dup ACKs, fast retransmission, zero window, keep-alive, keep-alive ACK, window update, scan, ARP spoof and DNS lookups.
+- [x] GUI verified with offscreen screenshots (`QT_QPA_PLATFORM=offscreen`, hidden `--screenshot`) of the start page, packet view in dark and light themes, a display filter (valid, invalid and warning states), the empty-filter state, Follow TCP Stream, Conversations, Endpoints, Protocol Hierarchy, I/O Graph, Expert Info, Capture Properties and the capture-permission dialog. Interactive input (mouse/keyboard) was not exercised by automated tests.
+- [x] 300,000-packet capture: ingest at 172k–178k packets/s, about 600 bytes of memory per packet beyond packet bytes; GUI open + filter + render in 3.5 s (see `docs/PERFORMANCE.md`).
+- [x] CLI regression checks re-run: `--help` 0, conflicting `--file`/`--interface` 2, missing file 3, `--threads 0` 2, `--filter` with a file 2; JSON report parses and the flow CSV has 181 rows for the demo capture.
+
 ## Remaining specification gaps
 
-No live packet source or BPF, no `--stats-interval`, no checksum verification, no detailed query/lease tables, no broad fuzz run, no full connection-state tracking, and no independently reviewed production security claim. The implemented analyzers are diagnostic heuristics for offline capture review.
+- A successful privileged live capture has not been run here (no capture capability in this environment). The GUI's live path, including drop counting, auto-scroll and stop conditions, is therefore unverified beyond the permission-failure path.
+- No coverage-guided fuzzing (Clang/libFuzzer unavailable). The dissector has had only the sanitized mutation run above.
+- The GUI has no automated interaction tests; behaviour was checked through screenshots and the engine tests.
+- TCP reassembly is used for Follow Stream only. HTTP/TLS messages spanning several segments are decoded from the first segment, not reassembled.
+- Some auxiliary detector state is bounded but lacks idle-time eviction; no detailed DNS query or DHCP lease tables; no independently reviewed production security claim. Findings remain heuristic investigation leads.

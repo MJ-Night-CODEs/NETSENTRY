@@ -3,6 +3,12 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <algorithm>
+#include <arpa/inet.h>
+#include <cstring>
+#include <filesystem>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #ifdef NETSENTRY_HAVE_PCAP
 #include <pcap/pcap.h>
 #endif
@@ -87,6 +93,7 @@ struct LiveCapture::Impl {
       require(pcap_set_promisc(handle,options.promiscuous?1:0),"promiscuous-mode setup");
       require(pcap_set_timeout(handle,options.timeout_ms),"read-timeout setup");
       require(pcap_set_buffer_size(handle,options.buffer_size),"buffer-size setup");
+      if(options.immediate)require(pcap_set_immediate_mode(handle,1),"immediate-mode setup");
       const int activated=pcap_activate(handle);
       if(activated<0)throw std::runtime_error(std::string("cannot activate capture on ")+interface_name+": "+pcap_geterr(handle));
       const int datalink=pcap_datalink(handle);
@@ -153,4 +160,119 @@ bool live_capture_available() noexcept {
   return false;
 #endif
 }
+
+std::vector<InterfaceInfo> list_interfaces(std::string* error){
+  std::vector<InterfaceInfo> out;
+#ifdef NETSENTRY_HAVE_PCAP
+  std::array<char,PCAP_ERRBUF_SIZE> errbuf{};
+  pcap_if_t* devices=nullptr;
+  if(pcap_findalldevs(&devices,errbuf.data())!=0){if(error)*error=errbuf.data();return out;}
+  for(auto* dev=devices;dev;dev=dev->next){
+    InterfaceInfo info;info.name=dev->name?dev->name:"";info.description=dev->description?dev->description:"";
+    info.loopback=(dev->flags&PCAP_IF_LOOPBACK)!=0;
+#ifdef PCAP_IF_UP
+    info.up=(dev->flags&PCAP_IF_UP)!=0;info.running=(dev->flags&PCAP_IF_RUNNING)!=0;
+#endif
+#ifdef PCAP_IF_WIRELESS
+    info.wireless=(dev->flags&PCAP_IF_WIRELESS)!=0;
+#endif
+    for(auto* a=dev->addresses;a;a=a->next){
+      if(!a->addr)continue;
+      char buf[INET6_ADDRSTRLEN]{};
+      if(a->addr->sa_family==AF_INET){if(inet_ntop(AF_INET,&reinterpret_cast<sockaddr_in*>(a->addr)->sin_addr,buf,sizeof(buf)))info.addresses.emplace_back(buf);}
+      else if(a->addr->sa_family==AF_INET6){if(inet_ntop(AF_INET6,&reinterpret_cast<sockaddr_in6*>(a->addr)->sin6_addr,buf,sizeof(buf)))info.addresses.emplace_back(buf);}
+    }
+    out.push_back(std::move(info));
+  }
+  pcap_freealldevs(devices);
+#else
+  std::error_code ec;
+  for(const auto& entry:std::filesystem::directory_iterator("/sys/class/net",ec)){
+    InterfaceInfo info;info.name=entry.path().filename().string();info.loopback=info.name=="lo";
+    std::ifstream state(entry.path()/"operstate");std::string s;state>>s;
+    info.up=info.running=(s=="up"||info.loopback);
+    info.wireless=std::filesystem::exists(entry.path()/"wireless",ec);
+    out.push_back(std::move(info));
+  }
+  if(ec&&error)*error=ec.message();
+#endif
+  std::stable_sort(out.begin(),out.end(),[](const InterfaceInfo& a,const InterfaceInfo& b){
+    auto rank=[](const InterfaceInfo& i){return i.name=="any"?2:i.loopback?1:(i.up&&i.running)?0:3;};
+    return rank(a)<rank(b);
+  });
+  return out;
+}
+
+std::string validate_capture_filter(const std::string& filter,std::uint32_t link_type){
+  if(filter.empty())return {};
+#ifdef NETSENTRY_HAVE_PCAP
+  pcap_t* dead=pcap_open_dead(static_cast<int>(link_type),65535);
+  if(!dead)return "cannot create a libpcap handle to compile the filter";
+  bpf_program program{};
+  std::string result;
+  if(pcap_compile(dead,&program,filter.c_str(),1,PCAP_NETMASK_UNKNOWN)!=0)result=pcap_geterr(dead);
+  else pcap_freecode(&program);
+  pcap_close(dead);
+  return result;
+#else
+  (void)link_type;
+  return "capture filters require a libpcap build";
+#endif
+}
+
+namespace {
+void put16(std::string& b,std::uint16_t v){b.push_back(static_cast<char>(v&0xffU));b.push_back(static_cast<char>(v>>8U));}
+void put32(std::string& b,std::uint32_t v){for(unsigned i=0;i<4;++i)b.push_back(static_cast<char>((v>>(8U*i))&0xffU));}
+void pad4(std::string& b){while(b.size()%4)b.push_back('\0');}
+}
+
+struct PcapngWriter::Impl {
+  std::ofstream out;std::string error;std::vector<std::uint32_t> links;
+  void block(std::uint32_t type,const std::string& body){
+    std::string b;put32(b,type);put32(b,static_cast<std::uint32_t>(body.size()+12));b+=body;put32(b,static_cast<std::uint32_t>(body.size()+12));
+    out.write(b.data(),static_cast<std::streamsize>(b.size()));
+  }
+};
+PcapngWriter::PcapngWriter(const std::string& path,const std::string& application):impl_(std::make_unique<Impl>()){
+  impl_->out.open(path,std::ios::binary|std::ios::trunc);
+  if(!impl_->out){impl_->error="cannot open "+path+" for writing";return;}
+  std::string body;put32(body,0x1a2b3c4dU);put16(body,1);put16(body,0);put32(body,0xffffffffU);put32(body,0xffffffffU);
+  // shb_userappl option
+  put16(body,4);put16(body,static_cast<std::uint16_t>(application.size()));body+=application;pad4(body);put16(body,0);put16(body,0);
+  impl_->block(0x0a0d0d0aU,body);
+}
+PcapngWriter::~PcapngWriter(){close();}
+bool PcapngWriter::ok()const noexcept{return impl_->error.empty()&&impl_->out.good();}
+const std::string& PcapngWriter::error()const noexcept{return impl_->error;}
+bool PcapngWriter::write(const std::uint8_t* data,std::uint32_t captured,std::uint32_t original,std::uint32_t link_type,std::uint64_t ts){
+  if(!ok())return false;
+  auto it=std::find(impl_->links.begin(),impl_->links.end(),link_type);
+  std::uint32_t id;
+  if(it==impl_->links.end()){
+    std::string idb;put16(idb,static_cast<std::uint16_t>(link_type));put16(idb,0);put32(idb,262144);
+    put16(idb,9);put16(idb,1);idb.push_back(6);pad4(idb);put16(idb,0);put16(idb,0);  // if_tsresol = 10^-6
+    impl_->block(1,idb);id=static_cast<std::uint32_t>(impl_->links.size());impl_->links.push_back(link_type);
+  } else id=static_cast<std::uint32_t>(it-impl_->links.begin());
+  std::string epb;put32(epb,id);put32(epb,static_cast<std::uint32_t>(ts>>32U));put32(epb,static_cast<std::uint32_t>(ts&0xffffffffU));
+  put32(epb,captured);put32(epb,original?original:captured);epb.append(reinterpret_cast<const char*>(data),captured);pad4(epb);
+  impl_->block(6,epb);
+  return impl_->out.good();
+}
+bool PcapngWriter::close(){if(impl_->out.is_open()){impl_->out.flush();const bool good=impl_->out.good();impl_->out.close();return good;}return impl_->error.empty();}
+
+struct PcapWriter::Impl{std::ofstream out;};
+PcapWriter::PcapWriter(const std::string& path,std::uint32_t link_type,std::uint32_t snaplen):impl_(std::make_unique<Impl>()){
+  impl_->out.open(path,std::ios::binary|std::ios::trunc);
+  if(!impl_->out)return;
+  std::string h;put32(h,0xa1b2c3d4U);put16(h,2);put16(h,4);put32(h,0);put32(h,0);put32(h,snaplen);put32(h,link_type);
+  impl_->out.write(h.data(),static_cast<std::streamsize>(h.size()));
+}
+PcapWriter::~PcapWriter(){close();}
+bool PcapWriter::ok()const noexcept{return impl_->out.is_open()&&impl_->out.good();}
+bool PcapWriter::write(const std::uint8_t* data,std::uint32_t captured,std::uint32_t original,std::uint64_t ts){
+  if(!ok())return false;
+  std::string h;put32(h,static_cast<std::uint32_t>(ts/1000000ULL));put32(h,static_cast<std::uint32_t>(ts%1000000ULL));put32(h,captured);put32(h,original?original:captured);
+  impl_->out.write(h.data(),static_cast<std::streamsize>(h.size()));impl_->out.write(reinterpret_cast<const char*>(data),static_cast<std::streamsize>(captured));return impl_->out.good();
+}
+bool PcapWriter::close(){if(impl_->out.is_open()){impl_->out.flush();const bool good=impl_->out.good();impl_->out.close();return good;}return true;}
 } // namespace netsentry

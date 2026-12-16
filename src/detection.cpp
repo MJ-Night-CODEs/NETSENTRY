@@ -77,7 +77,10 @@ void DetectionEngine::evaluate(const ParsedPacket& p,std::vector<Finding>& out){
     if(syn&&ack){tcp_event(p.src,p.timestamp_us,2,out,p.dst,p.sport);}
     if(rst)tcp_event(p.src,p.timestamp_us,3,out,p.dst,p.sport);
   }
-  if(p.protocol==6||p.protocol==17){const bool tcp=p.protocol==6;const bool probe=tcp?((p.tcp_flags&0x12U)==0x02U):true;if(probe){const auto& source=p.src;auto& s=shards_[shard_for(source)];std::lock_guard<std::mutex> lock(s.mutex);const auto limit=std::max<std::size_t>(1,config_.max_tracking_entries/64);
+  if(p.protocol==6||p.protocol==17){const bool tcp=p.protocol==6;// UDP replies from a service port (DNS, NTP, SSDP, ...) to a client's ephemeral port are
+    // answers, not probes; counting them made busy resolvers look like port scanners.
+    const bool service_reply=!tcp&&p.dport>=1024U&&(p.sport<1024U||p.sport==1900U||p.sport==3478U||p.sport==5353U||p.sport==5355U);
+    const bool probe=tcp?((p.tcp_flags&0x12U)==0x02U):!service_reply;if(probe){const auto& source=p.src;auto& s=shards_[shard_for(source)];std::lock_guard<std::mutex> lock(s.mutex);const auto limit=std::max<std::size_t>(1,config_.max_tracking_entries/64);
       auto& outer=tcp?s.tcp_ports:s.udp_ports;auto port_it=outer.find(source);
       if(port_it!=outer.end()||outer.size()<limit){auto& ports=outer[source];for(auto it=ports.begin();it!=ports.end();)if(p.timestamp_us>=it->second&&p.timestamp_us-it->second>config_.window_us)it=ports.erase(it);else ++it;if(ports.size()<4096||ports.count(p.dport))ports[p.dport]=p.timestamp_us;
         const auto threshold=tcp?config_.tcp_scan_ports:config_.udp_scan_ports;if(ports.size()>=threshold)emit(s,out,{tcp?"tcp_port_sweep":"udp_port_sweep","medium","port-scan-indicator",p.src,p.dst,"Source contacted "+std::to_string(ports.size())+" distinct "+(tcp?"TCP":"UDP")+" destination ports in the configured window.","Check whether the activity matches an authorized inventory, monitoring, or service-discovery task.",p.timestamp_us,p.dport,.6});if(ports.size()>=threshold)ports.clear();}
